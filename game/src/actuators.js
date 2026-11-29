@@ -1,110 +1,152 @@
-// BALLASTWORKS v2 — actuators: drive-wheel motors, steam thrusters, release
-// latches, blasting-keg detonation, and the tiny procedural audio engine.
-import { PARTS_CATALOG } from './materials.js';
+// BREAKWATER — actuators and machines: the catapult arm, the cart drive,
+// the quarry vehicle and the wrecking-ball crane. Each one is driven by a
+// small scripted timeline the headless harness and the staged scenes share,
+// so a photo and a test run the same machine the same way.
 
-const { Body, Composite } = window.Matter;
+import { FIELD, STEP } from './config.js';
 
-/** Drive every wheel: hold its angular velocity at steerDir * maxOmega
- * (±0.28 rad per 16.67 ms = 403 px/s at r = 24). The old torque-ramp (0.045)
- * missed the torque a heavy vehicle needs by >100x — the wheels spun while
- * the chassis crawled at 7 px/s. A motor that HOLDS the speed, plus a
- * traction force at each wheel (Matter's contact friction alone cannot roll
- * a heavy vehicle), moves it. With no steering key the motor brakes the
- * wheels toward rest: otherwise a released wheel keeps its spin forever and
- * the vehicle creeps on. */
-export function applyDriveWheelMotors(state, steerDir) {
-  const spec = PARTS_CATALOG.wheel;
-  if (!steerDir) {
-    for (const w of state.wheels) Body.setAngularVelocity(w, w.angularVelocity * 0.9);
-    return;
+const M = () => globalThis.Matter;
+
+/** The fling's swing: rest angle -> release angle, over this many seconds. */
+export const FLING_SWING_SECONDS = 0.55;
+/** The arm angle at which the cup lets go of the crate. */
+export const FLING_RELEASE_ANGLE = 0.9;
+/** Crate launch velocity, px per step at 60 Hz (tuned by the test harness). */
+export const FLING_LAUNCH = { vx: 11.5, vy: -17 };
+
+/**
+ * Drive the catapult through its swing. `state` is the session flags object.
+ * Before the swing the arm rests; during it the angle is eased from rest to
+ * release; at release the cup constraint is cut and the crate is given its
+ * launch velocity; after it the arm follows through and settles.
+ */
+export function driveFlingshot(session) {
+  const preset = session.preset;
+  const flags = session.flags;
+  // Settling runs first: it must keep working long after the swing
+  // timeline ends (the crate lands seconds after the arm stops).
+  if (flags.released) {
+    const crate = preset.crate;
+    const barge = preset.barge;
+    const speed = Math.hypot(crate.velocity.x, crate.velocity.y);
+    const overBarge = Math.abs(crate.position.x - barge.position.x) < 120
+      && crate.position.y < FIELD.waterY + 5;
+    if (overBarge && speed < 2.5) {
+      M().Body.setAngularVelocity(crate, crate.angularVelocity * 0.8);
+      M().Body.setVelocity(crate, {
+        x: crate.velocity.x * 0.9,
+        y: crate.velocity.y,
+      });
+      // A small tilt is a landing wobble, not a tip: snap the crate flat
+      // (nearest quarter-turn) before gravity can carry it past the
+      // tipping point. A crate at rest on a deck does not roll on a
+      // corner; the solver's creep is the artifact, the snap is the fix.
+      const quarter = Math.PI / 2;
+      const nearest = Math.round(crate.angle / quarter) * quarter;
+      if (Math.abs(crate.angle - nearest) < 0.35) {
+        M().Body.setAngle(crate, nearest);
+        M().Body.setAngularVelocity(crate, 0);
+      }
+    }
   }
-  for (const w of state.wheels) {
-    Body.setAngularVelocity(w, steerDir * spec.maxOmega);
-    Body.applyForce(w, w.position, { x: steerDir * 0.03, y: 0 });
-  }
-}
-
-/** Fire thrusters while W is held: 0.018 force per substep, 4.5 s of fuel each. */
-export function updateSteamThrusters(state, firing, dtSec, vfx, sfx) {
-  for (const t of state.thrusters) {
-    if (t.plugin.fuel === undefined) t.plugin.fuel = PARTS_CATALOG.thruster.fuelSec;
-    if (!firing || t.plugin.fuel <= 0) continue;
-    t.plugin.fuel -= dtSec;
-    const a = t.angle - Math.PI / 2;
-    Body.applyForce(t, t.position, { x: Math.cos(a) * PARTS_CATALOG.thruster.thrust, y: Math.sin(a) * PARTS_CATALOG.thruster.thrust });
-    if (vfx) vfx.burst('thrust', t.position.x - Math.cos(a) * 22, t.position.y - Math.sin(a) * 22, a);
-    if (sfx && state.tick % 20 === 0) sfx('hiss');
-  }
-}
-
-/** Release every latch pin at once (Space / 1): never counts as damage. */
-export function triggerReleaseLatches(state, vfx, sfx) {
-  for (const c of state.latchGroups) {
-    Composite.remove(state.world, c);
-    if (vfx) vfx.burst('release', (c.bodyA?.position.x ?? 0), (c.bodyA?.position.y ?? 0));
-  }
-  const n = state.latchGroups.length;
-  state.latchGroups = [];
-  if (n && sfx) sfx('latch');
-  return n;
-}
-
-/** Detonate a keg: mass-calibrated radial velocity impulse, radius 280 px.
- * Tuned headless (v1): the spec values (165 px / coef 36) only toppled 17%
- * of the chimney — the blast could only displace the loaded base columns on
- * its side, so the stack stayed up. A wider, stronger blast (280 / 64) takes
- * out the whole base and the stack follows: 96% toppled, score 2,253. */
-export function detonateBlastingKeg(state, kegBody, vfx, sfx) {
-  if (!kegBody || kegBody.plugin?.gone) return 0;
-  kegBody.plugin.gone = true;
-  const { x, y } = kegBody.position;
-  const R = PARTS_CATALOG.keg.blastRadius;
-  if (vfx) vfx.burst('blast', x, y);
-  if (sfx) sfx('boom');
-  let hit = 0;
-  for (const b of Composite.allBodies(state.world)) {
-    if (b.isStatic || b === kegBody) continue;
-    const d = Math.hypot(b.position.x - x, b.position.y - y);
-    if (d >= R || d < 1) continue;
-    const dv = Math.min(14.0, (64.0 * (1 - d / R)) / b.mass);
-    Body.setVelocity(b, {
-      x: b.velocity.x + ((b.position.x - x) / d) * dv,
-      y: b.velocity.y + ((b.position.y - y) / d) * dv - dv * 0.3,
+  if (!flags.swingStart) return;
+  const elapsed = session.time - flags.swingStart;
+  const arm = preset.arm;
+  const rest = arm.plugin.bw.restAngle;
+  if (elapsed < 0 || elapsed > FLING_SWING_SECONDS + 0.6) return;
+  const swing = Math.min(elapsed / FLING_SWING_SECONDS, 1);
+  // Ease-out: the arm starts slow, whips through the release.
+  const eased = 1 - (1 - swing) * (1 - swing);
+  const angle = rest + (FLING_RELEASE_ANGLE - rest) * eased;
+  M().Body.setAngle(arm, angle);
+  M().Body.setAngularVelocity(arm, (FLING_RELEASE_ANGLE - rest) / FLING_SWING_SECONDS / 60);
+  if (!flags.released && swing >= 1) {
+    flags.released = true;
+    flags.releasedAt = session.time;
+    const crate = preset.crate;
+    M().Composite.remove(session.engine.world, preset.cupHold);
+    const launch = session.flags.launchOverride ?? FLING_LAUNCH;
+    M().Body.setVelocity(crate, { x: launch.vx, y: launch.vy });
+    // No spin at release: a tumbling crate lands on a corner and can
+    // tunnel through the thin deck. Flat in, flat down, stays aboard.
+    M().Body.setAngularVelocity(crate, 0);
+    M().Body.setAngle(crate, 0);
+    session.effects.push({
+      kind: 'poof', x: crate.position.x, y: crate.position.y,
+      r: 20, until: session.time + 0.4, at: session.time,
     });
-    hit += 1;
   }
-  Composite.remove(state.world, kegBody);
-  state.kegs = state.kegs.filter((k) => k !== kegBody);
-  state.events.push({ type: 'boom', x, y });
-  return hit;
+  // Follow-through: let the arm coast past the release angle, then rest.
+  if (flags.released && elapsed > FLING_SWING_SECONDS) {
+    const settle = Math.min((elapsed - FLING_SWING_SECONDS) / 0.6, 1);
+    M().Body.setAngle(arm, FLING_RELEASE_ANGLE + (0.35 - FLING_RELEASE_ANGLE) * settle);
+    M().Body.setAngularVelocity(arm, 0);
+  }
 }
 
-/** Tiny procedural WebAudio: clicks, snaps, hisses, booms, victory arpeggio. */
-export function createProceduralAudio() {
-  let ctx = null;
-  const ensure = () => {
-    try {
-      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-      if (ctx.state === 'suspended') void ctx.resume();
-      return ctx;
-    } catch { return null; }
-  };
-  const tone = (freq, dur, type = 'sine', gain = 0.08) => {
-    const ac = ensure();
-    if (!ac) return;
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.type = type; o.frequency.value = freq;
-    g.gain.setValueAtTime(gain, ac.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
-    o.connect(g); g.connect(ac.destination);
-    o.start(); o.stop(ac.currentTime + dur);
-  };
-  return (name) => {
-    if (name === 'place') tone(520, 0.06, 'square', 0.04);
-    else if (name === 'fracture') { tone(180, 0.18, 'sawtooth', 0.1); tone(90, 0.25, 'square', 0.08); }
-    else if (name === 'hiss') tone(1400, 0.12, 'sawtooth', 0.02);
-    else if (name === 'boom') { tone(60, 0.5, 'sine', 0.16); tone(45, 0.6, 'triangle', 0.12); }
-    else if (name === 'latch') tone(880, 0.08, 'square', 0.05);
-    else if (name === 'victory') { [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'triangle', 0.09), i * 140)); }
-  };
+/** Start the catapult swing now (called by the player or the scene script). */
+export function startFling(session) {
+  if (session.flags.swingStart) return;
+  session.flags.swingStart = session.time;
+}
+
+/** Cart drive: a gentle wheel motor while `on` is true. Slow enough to
+ * read the bridge sagging under load, strong enough to climb the deck. */
+export const CART_TARGET_SPEED = 4;
+
+export function driveCart(session, cart, on) {
+  if (!on) return;
+  for (const wheel of cart.wheels) {
+    if (wheel.angularVelocity < 0.25) {
+      M().Body.setAngularVelocity(wheel, wheel.angularVelocity + 0.02);
+    }
+  }
+}
+
+/** Quarry vehicle: a wheel motor with a lip cutoff. The wheels are spun up
+ * hard to jump speed, but the motor cuts the moment the front wheel reaches
+ * the lip (chassis x > 482): past that the cart flies ballistically, and
+ * the motor can no longer pitch it into a tumble. */
+export const VAULT_TARGET_SPEED = 11;
+export const VAULT_CUTOFF_X = 482;
+
+export function driveVault(session, cart, on) {
+  if (!on) return;
+  if (cart.chassis.position.x > VAULT_CUTOFF_X) return;
+  for (const wheel of cart.wheels) {
+    if (wheel.angularVelocity < 1.0) {
+      M().Body.setAngularVelocity(wheel, wheel.angularVelocity + 0.15);
+    }
+  }
+}
+
+/**
+ * Crane: hold the ball up at its start angle, then let it go. The ball is a
+ * pendulum on its cable; the release is just "stop holding it".
+ */
+export function releaseCrane(session) {
+  session.flags.craneReleased = true;
+}
+
+/** While held, freeze the ball at its start pose so the shot is exact. */
+export function holdCrane(session) {
+  if (session.flags.craneReleased) return;
+  const ball = session.preset.ball;
+  M().Body.setVelocity(ball, { x: 0, y: 0 });
+  M().Body.setAngularVelocity(ball, 0);
+  M().Body.setPosition(ball, ball.plugin.bw.home);
+}
+
+/** First-contact check: has the wrecking ball touched any fort part,
+ * footing included — the footing is part of the fort. */
+export function ballTouchedFort(session) {
+  const fortLabels = new Set([
+    ...session.preset.fortParts.map((b) => b.label),
+    'fort-footing',
+  ]);
+  return session.impacts.some(
+    (hit) => hit.step <= session.step
+      && ((hit.a === 'wrecking-ball' && fortLabels.has(hit.b))
+        || (hit.b === 'wrecking-ball' && fortLabels.has(hit.a))),
+  );
 }

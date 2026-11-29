@@ -1,28 +1,102 @@
-// BALLASTWORKS v2 — the nine buildable parts (FINAL LOCK v2 table, audited).
-// Linear parts (#1-4) cost by length: Cost(L) = max(15, 5*round(base96*(L/96)/5)).
-// Module parts (#5-9) cost flat. Densities, masses and F_max are the audited
-// v2 values; the wheel motor is a velocity clamp (see actuators.js), because
-// a raw torque of 0.045 missed the torque a loaded wheel needs by >100x.
-export const PARTS_CATALOG = {
-  timber:   { name: 'Cedar Beam',  kind: 'linear', lenMin: 48, lenMax: 192, thick: 12, density: 0.0014, mass96: 1.61, fMax: 145, baseCost96: 35, friction: 0.58, buoyant: true,  color: '#C87D3B' },
-  girder:   { name: 'Iron Girder', kind: 'linear', lenMin: 48, lenMax: 216, thick: 14, density: 0.0042, mass96: 5.64, fMax: 340, baseCost96: 60, friction: 0.45, buoyant: false, color: '#4D5B6B' },
-  cable:    { name: 'Hemp Cable',  kind: 'linear', lenMin: 48, lenMax: 264, thick: 0,  density: 0,      mass96: 0,    fMax: 210, baseCost96: 25, friction: 0.2,  buoyant: false, color: '#3A2F24' },
-  spring:   { name: 'Coil Spring', kind: 'linear', lenMin: 48, lenMax: 168, thick: 0,  density: 0,      mass96: 0,    fMax: 240, baseCost96: 50, friction: 0.2,  buoyant: false, color: '#D4A346', stiffness: 0.14, damping: 0.08 },
-  ballast:  { name: 'Ballast 2.5T', kind: 'module', w: 42, h: 42, density: 0.0180, mass: 31.75, fMax: Infinity, cost: 95, friction: 0.5, buoyant: false, color: '#2E3742' },
-  wheel:    { name: 'Drive Wheel', kind: 'module', r: 24, density: 0.0036, mass: 6.51, fMax: 260, cost: 80, friction: 0.92, buoyant: false, color: '#D4A346', maxOmega: 0.28 },
-  thruster: { name: 'Steam Thruster', kind: 'module', w: 40, h: 22, density: 0.0040, mass: 3.52, fMax: 220, cost: 120, friction: 0.4, buoyant: false, color: '#b0663a', thrust: 0.018, fuelSec: 4.5 },
-  latch:    { name: 'Release Latch', kind: 'module', r: 7, density: 0, mass: 0, fMax: 300, cost: 60, friction: 0.5, buoyant: false, color: '#d9b23a' },
-  keg:      { name: 'Blasting Keg', kind: 'module', w: 30, h: 34, density: 0.0032, mass: 3.26, fMax: Infinity, cost: 90, friction: 0.5, buoyant: false, color: '#4a3220', blastRadius: 280 },
-};
-export const PART_ORDER = ['timber', 'girder', 'cable', 'spring', 'ballast', 'wheel', 'thruster', 'latch', 'keg'];
+// BREAKWATER — the build catalogue: the nine things the toolbar offers
+// (keys 1-9) and what each one is made of in the simulation. Every part is a
+// plain rectangle, circle or wheel the player drops on the harbour; the
+// physics module turns a catalogue entry into Matter bodies.
 
-export function getPartSpec(id) { return PARTS_CATALOG[id] ?? null; }
-export function isLinearPart(id) { return PARTS_CATALOG[id]?.kind === 'linear'; }
+import { PALETTE } from './config.js';
 
-/** One cost rule for the whole game: linear parts by length, modules flat. */
-export function computePartCost(id, lengthPx = 96) {
-  const spec = PARTS_CATALOG[id];
-  if (!spec) return 0;
-  if (spec.kind !== 'linear') return spec.cost;
-  return Math.max(15, 5 * Math.round((spec.baseCost96 * (lengthPx / 96)) / 5));
+/**
+ * One catalogue entry. `shape` is 'beam' | 'block' | 'ball' | 'wheel' |
+ * 'crate' | 'charge'. `w`/`h` are pixels. `density` is Matter density,
+ * `friction`/`restitution` the surface feel. `kind` groups parts for the
+ * renderer (wood, steel, brick, ballast, brass, charge) and for scoring.
+ */
+export const MATERIALS = [
+  {
+    key: '1', id: 'wood-beam', label: 'Wood Beam', shape: 'beam', w: 120, h: 16,
+    density: 0.0012, friction: 0.7, restitution: 0.05, kind: 'wood',
+    hint: 'Light cedar span — bends before it breaks',
+  },
+  {
+    key: '2', id: 'steel-beam', label: 'Steel Beam', shape: 'beam', w: 120, h: 12,
+    density: 0.0042, friction: 0.45, restitution: 0.08, kind: 'steel',
+    hint: 'Heavy riveted iron — stiff, sinks fast',
+  },
+  {
+    key: '3', id: 'brick', label: 'Brick', shape: 'block', w: 44, h: 22,
+    density: 0.0028, friction: 0.85, restitution: 0.02, kind: 'brick',
+    hint: 'Kiln brick — stacks, topples, shatters',
+  },
+  {
+    key: '4', id: 'pontoon', label: 'Pontoon', shape: 'block', w: 110, h: 34,
+    density: 0.0004, friction: 0.5, restitution: 0.1, kind: 'pontoon',
+    hint: 'Sealed float — rides the swell, lifts the deck',
+  },
+  {
+    key: '5', id: 'cable', label: 'Cable', shape: 'beam', w: 90, h: 6,
+    density: 0.0006, friction: 0.3, restitution: 0.0, kind: 'rope',
+    hint: 'Hemp cable — ties parts together, pulls only',
+  },
+  {
+    key: '6', id: 'wheel', label: 'Wheel', shape: 'wheel', w: 34, h: 34,
+    density: 0.0018, friction: 0.9, restitution: 0.15, kind: 'wheel',
+    hint: 'Iron-rimmed wheel — rolls, drives, bounces',
+  },
+  {
+    key: '7', id: 'crate', label: 'Crate', shape: 'crate', w: 46, h: 46,
+    density: 0.0011, friction: 0.6, restitution: 0.1, kind: 'crate',
+    hint: 'Cargo crate — the thing you fling and stack',
+  },
+  {
+    key: '8', id: 'ballast', label: 'Ballast', shape: 'ball', w: 52, h: 52,
+    density: 0.006, friction: 0.55, restitution: 0.05, kind: 'ballast',
+    hint: '2.5 t wrecking ball — swings, smashes, sinks',
+  },
+  {
+    key: '9', id: 'charge', label: 'Blast Charge', shape: 'charge', w: 30, h: 30,
+    density: 0.001, friction: 0.5, restitution: 0.0, kind: 'charge',
+    hint: 'Powder keg — press X to detonate',
+  },
+];
+
+/** Look a catalogue entry up by its toolbar key ('1'..'9'). */
+export function materialForKey(key) {
+  for (const entry of MATERIALS) if (entry.key === key) return entry;
+  return MATERIALS[0];
 }
+
+/** Look a catalogue entry up by its id. */
+export function materialById(id) {
+  for (const entry of MATERIALS) if (entry.id === id) return entry;
+  return MATERIALS[0];
+}
+
+/** The fill / edge / detail colours the renderer uses for one material kind. */
+export const KIND_PAINT = {
+  wood: { fill: PALETTE.wood, dark: PALETTE.woodDark, light: PALETTE.woodLight, edge: '#5E3A17' },
+  steel: { fill: PALETTE.steel, dark: PALETTE.steelDark, light: PALETTE.steelLight, edge: '#1E2833' },
+  brick: { fill: PALETTE.brick, dark: PALETTE.brickDark, light: PALETTE.brickLight, edge: '#4A2412' },
+  pontoon: { fill: '#3E6E5C', dark: '#2A4F42', light: '#6FA98F', edge: '#16302A' },
+  rope: { fill: PALETTE.rope, dark: '#6B5326', light: '#B08D4E', edge: '#3D2F14' },
+  wheel: { fill: PALETTE.ballast, dark: '#1D242E', light: PALETTE.steelLight, edge: '#10161D' },
+  crate: { fill: '#B98A3E', dark: '#8A6527', light: '#D9B268', edge: '#5E4415' },
+  ballast: { fill: PALETTE.ballast, dark: '#1B222B', light: '#5B6B7D', edge: '#0C1116' },
+  charge: { fill: '#7A2E1D', dark: '#54200F', light: '#B0522F', edge: '#2E1008' },
+  brass: { fill: PALETTE.brass, dark: PALETTE.brassDark, light: '#E8C878', edge: '#5E4A17' },
+  // Quay stone and the ground slabs: dark slate, not timber.
+  solid: { fill: '#232E3A', dark: '#161E28', light: '#3A4A5C', edge: '#0E141B' },
+};
+
+/** Which kinds float, sink, or sit neutral in the harbour water. */
+export const KIND_FLOAT = {
+  wood: 0.62,
+  steel: 0.0,
+  brick: 0.0,
+  pontoon: 4.0,
+  rope: 0.4,
+  wheel: 0.0,
+  crate: 0.55,
+  ballast: 0.0,
+  charge: 0.2,
+  brass: 0.0,
+};

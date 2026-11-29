@@ -1,37 +1,68 @@
-// BALLASTWORKS v2 — tidal buoyancy: one water density, pure Archimedes.
-// F_b = -rho * A * f_sub * g_y * g_scale; only cedar (0.0014) floats at 58%
-// submersion; every metal and the 2.5T ballast sink in proportion.
-import { WATER } from './config.js';
+// BREAKWATER — buoyancy and water: the harbour's three-layer sea pushes
+// back on anything that dips below the waterline, and drags it while it is
+// under. Pontoons ride high, timber bobs, iron sinks. All forces are
+// computed from the body's live submersion, so the water is honest.
 
-const { Body } = window.Matter;
+import { FIELD } from './config.js';
 
-/** Wave surface height at x and sim time t (seconds). */
-export function getWaveY(x, simTime, baseWaterY) {
-  return baseWaterY + 4 * Math.sin(0.018 * x + 2.2 * simTime);
+const M = () => globalThis.Matter;
+
+/**
+ * How much of a body is under water, 0..1, from its axis-aligned bounds
+ * against the waterline. A body straddling the line is partly submerged.
+ */
+export function submersion(body) {
+  const top = body.bounds.min.y;
+  const bottom = body.bounds.max.y;
+  if (bottom <= FIELD.waterY) return 0;
+  if (top >= FIELD.waterY) return 1;
+  return (bottom - FIELD.waterY) / (bottom - top);
 }
 
-/** Lift + exponential water damping for every submerged body; foam when it
- * cuts the surface. Damping is a per-substep velocity scale — the old
- * quadratic force (-0.008*f_sub*v|v|) exceeded the body's weight and REVERSED
- * its velocity in a single substep. Variant used (Gemini-2 answer 1):
- * damp = max(0.84, 1 - 0.055*f_sub). */
-export function applyTidalBuoyancyAndDrag(state, baseWaterY, simTime, vfx) {
-  const { Composite } = window.Matter;
-  for (const b of Composite.allBodies(state.world)) {
-    if (b.isStatic || !b.plugin?.part) continue;
-    const waveY = getWaveY(b.position.x, simTime, baseWaterY);
-    const halfH = (b.plugin.bh ?? 16) / 2;
-    const bottom = b.position.y + halfH, top = b.position.y - halfH;
-    if (bottom <= waveY) continue;
-    const fSub = Math.min(1, Math.max(0, (bottom - waveY) / (halfH * 2)));
-    const area = (b.plugin.bw ?? 40) * (b.plugin.bh ?? 16);
-    const lift = WATER.DENSITY * area * fSub * 1.0 * 0.0008;
-    Body.applyForce(b, b.position, { x: 0, y: -lift });
-    const damp = Math.max(0.84, 1 - 0.055 * fSub);
-    Body.setVelocity(b, { x: b.velocity.x * damp, y: b.velocity.y * damp });
-    const vy = b.velocity.y;
-    if (vy > WATER.SPLASH_VY && top < waveY && state.tick % 6 === 0 && vfx) {
-      vfx.burst('splash', b.position.x, waveY);
+/**
+ * Apply the water to every floatable body in the session, before the engine
+ * step: an upward push proportional to submersion and to the part's float
+ * factor, plus drag and a little angular damping while it is wet.
+ */
+export function applyBuoyancy(session) {
+  const bodies = M().Composite.allBodies(session.engine.world);
+  for (const body of bodies) {
+    if (body.isStatic) continue;
+    // Parts of a compound body are not separate bodies: their parent
+    // already carries the lift. Counting both doubles the force and
+    // launches the barge out of the water.
+    if (body.parent !== body) continue;
+    const float = body.plugin.bw?.float ?? 0;
+    const wet = submersion(body);
+    if (wet <= 0) continue;
+    // Lift: enough to hold a pontoon at the waterline, not enough for iron.
+    // It is applied at the centroid of the submerged part, below the
+    // body's centre — so a tilted hull gets a righting moment instead of
+    // capsizing under a top-heavy deck. A force through the centre
+    // would leave the barge with no stability at all.
+    const lift = body.mass * session.engine.gravity.y * 0.001 * float * wet * 1.15;
+    const submergedCentreY = (FIELD.waterY + body.bounds.max.y) / 2;
+    M().Body.applyForce(body, { x: body.position.x, y: submergedCentreY }, { x: 0, y: -lift });
+    // Drag: water is thick — sideways speed bleeds off while submerged,
+    // and vertical bobbing is damped hard so a struck barge settles
+    // instead of bucking the crate off. The base term matters for
+    // high-riding hulls whose wet fraction is small.
+    const drag = 1 - 0.1 * wet;
+    M().Body.setVelocity(body, {
+      x: body.velocity.x * drag,
+      y: body.velocity.y * (1 - 0.12 * wet - (wet > 0 ? 0.08 : 0)),
+    });
+    // Angular damping: a wet hull that starts to roll is steadied by
+    // the water. Applies to any body with its keel in the water.
+    if (wet > 0.05 && Math.abs(body.angularVelocity) > 0.001) {
+      M().Body.setAngularVelocity(body, body.angularVelocity * 0.9);
+    }
+    // A pontoon pressed deep throws foam — the renderer reads this flag.
+    if (float > 1 && wet > 0.85 && session.step % 6 === 0) {
+      session.effects.push({
+        kind: 'foam', x: body.position.x, y: FIELD.waterY,
+        r: 10 + wet * 14, until: session.time + 0.5, at: session.time,
+      });
     }
   }
 }

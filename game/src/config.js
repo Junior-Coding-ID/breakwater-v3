@@ -1,67 +1,109 @@
-// BREAKWATER v3 — every number the game uses, in one place.
-// World 1280x720, grid 24 px (1 cell = 1.0 m), fixed 60 Hz tick, 2 physics
-// substeps per tick, gravity scale 0.0008, water density 0.0024.
-// Solver constants are the audited v2 values, unchanged: the four contracts
-// keep their headless scores (fling 2,728 / pontoon 2,663 / vault 2,443 /
-// kiln 2,253). Only the look changes — golden-hour harbour, high contrast.
-export const WORLD = {
-  WIDTH: 1280, HEIGHT: 720, GRID_SIZE: 24, PIXELS_PER_METER: 24,
-  SNAP_RADIUS_PX: 18, HUD_HEIGHT: 44, TOOLBAR_HEIGHT: 64,
-};
-export const PHYSICS = {
-  FIXED_DT: 1000 / 60, SUBSTEPS: 2, SUBSTEP_MS: 1000 / 120,
-  CONSTRAINT_ITERATIONS: 10, POSITION_ITERATIONS: 10,
-  GRAVITY_Y: 1.0, GRAVITY_SCALE: 0.0008,
-  // Native Matter.js 0.20.0 units (per 16.67 ms): 18.0 = 9.0 px/substep,
-  // still under the 12 px minimum beam thickness, so no tunneling.
-  MAX_LINEAR_SPEED: 18.0, MAX_ANGULAR_SPEED: 0.36,
-  // Pins are stiff (1.0) and lightly damped (0.02): the audited 0.88/0.12
-  // bled so much energy through the solver that the trebuchet arm crept
-  // instead of swinging (theta 2.45 -> 3.88 in 400 ticks, tip ~50 px/s).
-  // Headless measurement, not a guess: with 1.0/0.02 the arm swings freely.
-  RIVET_STIFFNESS: 1.0, RIVET_DAMPING: 0.02,
-};
-export const WATER = { DENSITY: 0.0024, SPLASH_VY: 3.6 };
-// Water drag is exponential velocity damping, NOT a quadratic force: the
-// quadratic force reversed a light body's velocity inside one substep.
-// Variant used: damp = max(0.84, 1 - 0.055 * f_sub) per substep.
-export const STRESS = {
-  N_PER_PX: 28, IMPACT_N_PER_DV: 9, SMOOTH_ALPHA: 0.30,
-  GRACE_TICKS: 12, SNAP_HOLD_SUBSTEPS: 2,
-  AMBER: 0.65, RED: 0.85,
-};
-export const SCORING = { BASE: 1000, BUDGET_PER_CR: 2, INTEGRITY_PER_PCT: 5, TIME_PER_SEC: 30 };
-// BREAKWATER palette — 19th-century coastal harbour at golden hour, high
-// contrast, with a Marine Engineering Telemetry overlay. The cream sky, flat
-// sun and floating grey silhouettes of v2 are gone.
-export const PALETTE = {
-  skyTop: '#1E3246', skyMid: '#4A6572', skyLow: '#E89B54',
-  sun: '#FFD27D', sunCore: '#FFE9B0',
-  sea: '#1C5D6E', seaMid: '#123F4D', seaDeep: '#0B2833',
-  foam: '#F0F7F4',
-  silhouette: '#1A2A38', silhouetteFar: '#24394B',
-  basalt: '#2A3542', basaltDark: '#1A2A38', sand: '#C9A86A',
-  cedar: '#C87D3B', cedarDark: '#8A5424', iron: '#4D5B6B', ironDark: '#333E4A',
-  ballast: '#2E3742',
-  brass: '#D4A346', copper: '#B0663A', ink: '#141A21', paper: '#F0F7F4',
-  amber: '#F59E0B', red: '#FF3B1F', terracotta: '#A85438', terracottaDark: '#7C3A24',
-  green: '#2E7D46', gold: '#D9B23A', rim: '#FFE0A3',
-  dock: '#151E28', dockBorder: '#C99A49', dockText: '#E8D9B0',
-};
-export const GAME_TITLE = 'BREAKWATER';
-export const GAME_TAGLINE = 'Build, Stress & Blast — Coastal Physics Sandbox';
+// BREAKWATER — every tuning number, colour and size in one place.
+// The playfield is a fixed 1280x720 logical harbour. The renderer scales it to
+// fit the window, so no rule below depends on the screen size. One metre is
+// 24 pixels: a 21.5 m crate apex is 516 px of climb, which fits the frame.
 
-/** Seeded RNG (mulberry32): zero Math.random() on the simulation / VFX path. */
-export function createSeededRng(seed) {
-  let a = (seed >>> 0) || 1;
-  return {
-    next() {
-      a |= 0; a = (a + 0x6d2b79f5) | 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    },
-    range(min, max) { return min + this.next() * (max - min); },
-    int(min, max) { return Math.floor(this.range(min, max + 1)); },
-  };
-}
+export const FIELD = {
+  width: 1280,
+  height: 720,
+  groundY: 600,
+  waterY: 640,
+  pxPerMetre: 24,
+};
+
+/** The simulation's fixed step, in seconds: 60 updates a second whatever the display rate. */
+export const STEP = 1 / 60;
+
+/** Matter.js gravity (down, in the engine's own units). */
+export const GRAVITY_Y = 1;
+
+/** How long, in sim seconds, each staged scene runs before it freezes for its photo. */
+export const SHOT_FREEZE = {
+  kiln: 0.22,
+  fling: 2.35,
+  pontoon: 7.4,
+  cove: 1.15,
+};
+
+/** The four contracts plus the free-play cove, in toolbar order. */
+export const CONTRACTS = ['kiln', 'fling', 'pontoon', 'vault', 'cove'];
+
+export const CONTRACT_META = {
+  kiln: {
+    name: 'KILN',
+    title: 'Kiln Demolition',
+    blurb: 'Blast the brick kiln tower from inside. Topple bricks, cross the line.',
+    target: 2268,
+  },
+  fling: {
+    name: 'FLING',
+    title: 'Crate Fling',
+    blurb: 'Launch the crate over the harbour to the waiting barge.',
+    target: 2728,
+  },
+  pontoon: {
+    name: 'PONTOON',
+    title: 'Pontoon Bridge',
+    blurb: 'Drive the cart across the floating bridge without losing the deck.',
+    target: 2663,
+  },
+  vault: {
+    name: 'VAULT',
+    title: 'Quarry Vault',
+    blurb: 'Jump the gap from the ramp and land on the mining depot.',
+    target: 2443,
+  },
+  cove: {
+    name: 'COVE',
+    title: 'Open Cove',
+    blurb: 'Free build. Swing the 2.5 t wrecking ball at your own fort.',
+    target: 0,
+  },
+};
+
+/** Golden-hour harbour palette. */
+export const PALETTE = {
+  skyTop: '#1E3246',
+  skyMid: '#4A6572',
+  skyLow: '#E89B54',
+  sun: '#FFD27D',
+  sunCore: '#FFF3C4',
+  seaDeep: '#0B2833',
+  seaMid: '#123F4D',
+  seaTop: '#1C5D6E',
+  foam: '#F0F7F4',
+  silhouette: '#1A2A38',
+  silhouetteFar: '#24394B',
+  wood: '#C87D3B',
+  woodDark: '#9A5C28',
+  woodLight: '#E0A35C',
+  steel: '#4D5B6B',
+  steelDark: '#33404E',
+  steelLight: '#7A8CA0',
+  ballast: '#2E3742',
+  brass: '#D4A346',
+  brassDark: '#9C7A2E',
+  brick: '#A8542F',
+  brickDark: '#7E3E22',
+  brickLight: '#C97A4A',
+  stressWarm: '#F59E0B',
+  stressHot: '#FF3B1F',
+  dock: '#151E28',
+  dockEdge: '#C99A49',
+  dockPanel: '#1D2836',
+  ink: '#0E141B',
+  paper: '#F4EFE6',
+  muted: '#93A3B0',
+  trailGold: '#FFC94D',
+  rope: '#8A6D3B',
+};
+
+/** The single UI font stack: system fonts only, nothing fetched. */
+export const FONT = '"Trebuchet MS", "Segoe UI", system-ui, sans-serif';
+export const FONT_MONO = '"SF Mono", "Cascadia Mono", Consolas, monospace';
+
+/** Where the best contract scores are kept between visits (this browser only). */
+export const BEST_KEY = 'breakwater.best.v1';
+
+/** HUD: one top bar, one bottom toolbar. Heights in CSS pixels. */
+export const HUD = { topBar: 44, toolbar: 66 };
