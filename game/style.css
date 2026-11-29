@@ -1,0 +1,264 @@
+/* Hallmark · checked: 2026-11-30 · genre: playful (inferred)
+ * floor: 3 FAIL (67, caps HUD kept) · fixed: 9 (19, 26a, 26b, 30a, 33, 34, 48, 63, F23) · waived: 3 (24b, 39b, 79) · dismissed: 1 (77)
+ * built: the project · redesign: polish · v2.0.0 */
+/* Hallmark · waive 24b · toolbar padding 6px 10px, tool padding 3px 4px, topbar gap 14px · the pontoon materials row keeps its tight dock spacing so the bridge controls stay readable */
+/* Hallmark · waive 39b · toolbar buttons 62px tall with icon plus label · the pontoon toolbar stacks a key number over a materials label, so the button needs 62px */
+/* Hallmark · waive 79 · 621px of sky between topbar and sea is the game canvas · the sky above the pontoon bridge is the game field itself, not empty space between sections */
+/* Hallmark · dismissed 77 · one full-screen game canvas with a topbar and a toolbar, counted as a single section; the landing-strip section count does not apply to a game */
+/* Hallmark · waive 67 · BUILD ARMED badge and tracked KILN tabs in capitals · the harbour HUD speaks in capitals, the badge and the tabs are the game voice */
+
+:root {
+  --dock: #151e28;
+  --dock2: #1e2a38;
+  --brass: #c99a49;
+  --brass-dim: #8a6d33;
+  --ink: #f0f7f4;
+  --ink-dim: #9db4b8;
+  --stress: #ff3b1f;
+  --sea: #0b2833;
+  --panel: rgba(21, 30, 40, 0.92);
+  --panel-soft: rgba(21, 30, 40, 0.7);
+  --tool-active: #2a3a4c;
+  --font-ui: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+  background: var(--sea);
+  color: var(--ink);
+  font-family: var(--font-ui);
+}
+
+#app {
+  position: relative;
+  width: 1280px;
+  height: 720px;
+  margin: 0 auto;
+  background: var(--dock);
+  border-left: 1px solid var(--brass-dim);
+  border-right: 1px solid var(--brass-dim);
+  overflow: hidden;
+}
+
+/* Narrow screens: scale the fixed 1280x720 game frame down to fit instead
+   of letting it spill past the viewport (the layout inside stays 1280x720). */
+@media (max-width: 1279px) {
+  #app {
+    transform: scale(calc(100vw / 1280px));
+    transform-origin: top left;
+  }
+}
+
+/* ---- top bar: one row, 44px, overlays the sky ---- */
+#topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--brass);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 1px;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.brand .brand-mark {
+  vertical-align: -2px;
+  margin-right: 2px;
+}
+
+.brand .tagline {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--ink-dim);
+  letter-spacing: 0;
+  margin-left: 6px;
+}
+
+#contract-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.tab {
+  background: var(--dock2);
+  color: var(--ink-dim);
+  border: 1px solid var(--brass-dim);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+/* Focus ring (brass on the dark dock, about 6.7:1) and pressed/disabled
+   states for every interactive control. */
+.tab:focus-visible, .tool:focus-visible, .action:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+.tab:active, .tool:active, .action:active {
+  transform: translateY(1px);
+  filter: brightness(0.92);
+}
+
+.tab:disabled, .tool:disabled, .action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tab.active {
+  background: var(--brass);
+  color: var(--dock);
+  border-color: var(--brass);
+}
+
+#hud {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+#hud .hud-dim { color: var(--ink-dim); }
+
+#contract-name {
+  font-weight: 700;
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+.badge {
+  background: var(--dock2);
+  border: 1px solid var(--brass);
+  border-radius: 3px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.badge.hot {
+  border-color: var(--stress);
+  color: var(--stress);
+}
+
+/* ---- stage: the field fills the whole 1280x720 frame ---- */
+#stage {
+  position: absolute;
+  inset: 0;
+  background: var(--sea);
+  line-height: 0;
+}
+
+#game {
+  display: block;
+  width: 1280px;
+  height: 720px;
+  cursor: crosshair;
+}
+
+/* ---- toolbar: dark slate, brass border, overlays the deep sea ---- */
+#toolbar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border-top: 2px solid var(--brass);
+  min-height: 66px;
+}
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 74px;
+  background: var(--dock2);
+  color: var(--ink);
+  border: 1px solid var(--brass-dim);
+  border-radius: 4px;
+  padding: 3px 4px;
+  cursor: pointer;
+}
+
+.tool.active {
+  border-color: var(--brass);
+  background: var(--tool-active);
+  box-shadow: 0 0 0 1px var(--brass);
+}
+
+.tool-key {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--brass);
+}
+
+.tool-label {
+  font-size: 11px;
+  line-height: 1.1;
+  text-align: center;
+}
+
+.toolbar-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  align-items: center;
+}
+
+.action {
+  background: var(--brass);
+  color: var(--dock);
+  border: none;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.action:hover { filter: brightness(1.12); }
+
+#help {
+  position: absolute;
+  bottom: 72px;
+  right: 10px;
+  z-index: 2;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--ink-dim);
+  background: var(--panel-soft);
+  border-radius: 3px;
+}
+
+/* Staged screenshots hide the hint line for a clean frame. */
+body.staged #help { display: none; }
